@@ -280,6 +280,7 @@ PROCESSING:
   --coverfill           Center-crop only the cover to fill target device screen
   --forcecolor          Don't convert images to grayscale
   --forcepng            Create PNG files instead JPEG for black and white images
+  --optimize-png        Losslessly recompress PNG output with optipng (slower conversion)
   --webp                Replace JPG with lossy WEBP and PNG with lossless WEBP
   --force-png-rgb       Force color images to be saved as PNG
   --pnglegacy           Use a more compatible 8 bit PNG instead of 4 bit.
@@ -297,6 +298,7 @@ OUTPUT SETTINGS:
                         Comic title [Default=filename or directory name]
   --metadatatitle       Write title using ComicInfo.xml or other embedded metadata. 0: Don't use Title from metadata 1: Combine Title with default schema 2: Use Title only [Default=0]
   --keepcomicinfo       Keep any original ComicInfo.xml files [Default=0]
+  --generatecomicinfo   Generate ComicInfo.xml metadata for CBZ output
   -a AUTHOR, --author AUTHOR
                         Author name [Default=KCC]
   --language            EPUB language [Default=en-US]

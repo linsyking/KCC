@@ -1116,6 +1116,7 @@ def getMetadata(path, originalpath):
     options.volume = ''
     options.number = ''
     options.series = ''
+    options.source_metadata = readEPUBMetadata(originalpath)
     if options.title == 'defaulttitle':
         defaultTitle = True
         if os.path.isdir(originalpath):
@@ -1179,6 +1180,91 @@ def getMetadata(path, originalpath):
                 options.title = doc.metadata['title']
             if defaultAuthor and doc.metadata['author']:
                 options.authors = [doc.metadata['author']]
+
+    if options.source_metadata:
+        source = options.source_metadata
+        if options.metadatatitle == 2 and source['title']:
+            options.title = source['title']
+        if defaultAuthor and source['authors']:
+            options.authors = source['authors']
+        if options.language == 'en-US' and source['language']:
+            options.language = source['language']
+        if not options.series and source['series']:
+            options.series = source['series']
+        if not options.volume and source['volume']:
+            options.volume = source['volume']
+
+
+def readEPUBMetadata(path):
+    if not path.lower().endswith('.epub'):
+        return {}
+    try:
+        with ZipFile(path) as archive:
+            container = ET.fromstring(archive.read('META-INF/container.xml'))
+            rootfile = container.find(r'.//{*}rootfile').attrib['full-path']
+            opf = ET.fromstring(archive.read(rootfile))
+    except (OSError, KeyError, ET.ParseError, AttributeError):
+        return {}
+
+    def values(name):
+        return [(node.text or '').strip() for node in opf.findall(f'.//{{*}}{name}') if (node.text or '').strip()]
+
+    title = next(iter(values('title')), '')
+    collection = ''
+    collection_position = ''
+    for node in opf.findall(r'.//{*}meta'):
+        property_name = node.attrib.get('property', '')
+        name = node.attrib.get('name', '')
+        value = (node.text or node.attrib.get('content', '')).strip()
+        if property_name == 'belongs-to-collection' or name == 'calibre:series':
+            collection = value
+        elif property_name == 'group-position' or name == 'calibre:series_index':
+            collection_position = value
+    volume_pattern = r'(?:vol(?:ume)?\.?|book|卷|巻)\s*([0-9]+(?:\.[0-9]+)?)'
+    volume_match = re.search(volume_pattern, title, re.IGNORECASE)
+    series = collection or re.sub(
+        rf'\s*[-–—:]?\s*{volume_pattern}\s*$', '', title, flags=re.IGNORECASE
+    )
+    spine = opf.find(r'.//{*}spine')
+    return {
+        'title': title,
+        'series': series,
+        'volume': collection_position or (volume_match.group(1) if volume_match else ''),
+        'authors': values('creator'),
+        'language': next(iter(values('language')), ''),
+        'identifier': next(iter(values('identifier')), ''),
+        'righttoleft': spine is not None and spine.attrib.get('page-progression-direction') == 'rtl',
+    }
+
+
+def buildComicInfo(path, include_cover):
+    root = ET.Element('ComicInfo', {
+        'xmlns:xsd': 'http://www.w3.org/2001/XMLSchema',
+        'xmlns:xsi': 'http://www.w3.org/2001/XMLSchema-instance',
+    })
+    source = options.source_metadata
+    fields = {
+        'Title': source.get('title') or options.title,
+        'Series': source.get('series') or options.series,
+        'Volume': source.get('volume') or options.volume,
+        'Writer': ', '.join(source.get('authors') or options.authors),
+        'LanguageISO': source.get('language') or options.language,
+        'GTIN': source.get('identifier', ''),
+        'PageCount': str(sum(
+            filename.lower().endswith(IMAGE_TYPES)
+            for _, _, filenames in os.walk(path)
+            for filename in filenames
+        )),
+        'Manga': 'YesAndRightToLeft' if source.get('righttoleft', options.righttoleft) else 'No',
+    }
+    for name, value in fields.items():
+        if value:
+            ET.SubElement(root, name).text = value
+    if include_cover:
+        pages = ET.SubElement(root, 'Pages')
+        ET.SubElement(pages, 'Page', {'Image': '0', 'Type': 'FrontCover'})
+    ET.indent(root)
+    return ET.tostring(root, encoding='utf-8', xml_declaration=True)
 
 
 def getDirectorySize(start_path='.'):
@@ -1498,6 +1584,8 @@ def makeParser():
                                      "2: Use Title only")
     output_options.add_argument("--keepcomicinfo", type=int, dest="keepcomicinfo", default=0,
                                 help="Keep any original ComicInfo.xml files")
+    output_options.add_argument("--generatecomicinfo", action="store_true", dest="generatecomicinfo", default=False,
+                                help="Generate ComicInfo.xml metadata for CBZ output")
     output_options.add_argument("-a", "--author", action="store", dest="author", default="defaultauthor",
                                 help="Author name [Default=KCC]")
     output_options.add_argument("--language", action="store", dest="language", default="en-US",
@@ -1567,6 +1655,8 @@ def makeParser():
                                 help="Erase rainbow effect on color eink screen by attenuating interfering frequencies")
     processing_options.add_argument("--forcepng", action="store_true", dest="forcepng", default=False,
                                     help="Create PNG files instead JPEG for black and white images")
+    processing_options.add_argument("--optimize-png", action="store_true", dest="optimizepng", default=False,
+                                    help="Losslessly recompress PNG output with optipng (slower conversion)")
     processing_options.add_argument("--force-png-rgb", action="store_true", dest="force_png_rgb", default=False,
                                     help="Force color images to be saved as PNG")
     processing_options.add_argument("--webp", action="store_true", dest="webp", default=False,
@@ -1603,6 +1693,12 @@ def checkOptions(options):
     options.isKobo = False
     options.bordersColor = None
     options.keep_epub = False
+    options.optipng_path = shutil.which('optipng')
+
+    if options.optimizepng and not options.optipng_path:
+        raise UserWarning('--optimize-png requires optipng in PATH')
+    if options.optimizepng and not options.forcepng:
+        raise UserWarning('--optimize-png requires --forcepng')
 
     if options.profile in image.ProfileData.ProfilesKindle.keys():
         options.iskindle = True
@@ -1931,6 +2027,9 @@ def makeBook(source, qtgui=None, job_progress=''):
             if options.comicinfo_xml:
                 with open(os.path.join(tome, 'OEBPS', 'Images', 'ComicInfo.xml'), 'wb') as xmlOutput:
                     xmlOutput.write(options.comicinfo_xml)
+            elif options.generatecomicinfo:
+                with open(os.path.join(tome, 'OEBPS', 'Images', 'ComicInfo.xml'), 'wb') as xmlOutput:
+                    xmlOutput.write(buildComicInfo(os.path.join(tome, 'OEBPS', 'Images'), True))
             makeZIP(filepath[-1], os.path.join(tome, "OEBPS", "Images"), job_progress)
         elif options.format == 'PDF':
             print(f"{job_progress}Creating PDF file with PyMuPDF...")

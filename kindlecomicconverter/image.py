@@ -20,6 +20,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 import io
 import os
+import subprocess
 import numpy as np
 from pathlib import Path
 from functools import cached_property
@@ -431,6 +432,13 @@ class ComicPage:
             else:
                 targetPath += '.png'
                 image.save(targetPath, 'PNG', optimize=1)
+                if self.opt.optimizepng:
+                    subprocess.run(
+                        [self.opt.optipng_path, '-quiet', '-o2', targetPath],
+                        check=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                    )
         else:
             if self.opt.webp_output:
                 targetPath += '.webp'
